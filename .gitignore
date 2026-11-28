@@ -8,3 +8,7 @@ __pycache__/
 
 /assets/audio/*.wav
 !/assets/audio/music.wav
+
+docs/
+tests/
+tools/
