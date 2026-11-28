@@ -3,6 +3,7 @@ import { NAMES, newMatch } from './rules.js';
 import { MatchPhysics } from './physics.js';
 import { createStore } from './save.js';
 import { ACHIEVEMENTS } from './achievements.js';
+import { ATLAS, ATLAS_FILES } from './atlas.js';
 
 export function startGame() {
   Screen.setParam(Screen.DEPTH_TEST_ENABLE, false);
@@ -27,8 +28,69 @@ export function startGame() {
   const hudGreen = Color.new(0, 50, 0);
   const textures = {};
 
+  // Every file open costs tens of milliseconds on the PS2, so sprites live in a few atlases and every texture is a
+  // raw 8-bit buffer inside one uncompressed archive (assets/textures.zip, see tools/build_raw.py). Nothing is decoded
+  // on the console, and everything but the level walls is read once at boot.
+  const pack = Archive.open('assets/textures.zip');
+  const loads = {};
+  const refs = {};
+
+  function load(name) {
+    if (!loads[name]) {
+      const buffer = Archive.read(pack, name + '.bin');
+      const size = new Uint16Array(buffer.slice(0, 4));
+      const img = new Image();
+
+      img.bpp = 8;
+      img.texWidth = size[0];
+      img.texHeight = size[1];
+      img.palette = buffer.slice(4, 1028);
+      img.pixels = buffer.slice(1028);
+      img.startx = 0;
+      img.starty = 0;
+      img.endx = size[0];
+      img.endy = size[1];
+      loads[name] = { img };
+    }
+
+    return loads[name];
+  }
+
+  function unload(name) {
+    if (loads[name]) {
+      loads[name].img.free();
+      delete loads[name];
+      delete refs[name];
+    }
+  }
+
+  // Boot tier: everything the menus and a match draw, so no file is opened while playing. Level walls are read when a match starts
+  // and the achievements screen on first use, both hidden by the screen transition.
+  for (const name of ['instructions', 'menu', 'ui', 'menuball', 'rings', 'core', 'heads', 'hud', 'awards', 'levels', 'choose', 'field', 'explosion', 'badgeGreen', 'badgeRed', 'badgeYellow']) {
+    load(name);
+  }
+
   function tex(name) {
-    return textures[name] || (textures[name] = new Image('assets/flash/' + name + '.png'));
+    if (refs[name]) {
+      return refs[name];
+    }
+
+    const a = ATLAS[name];
+    const entry = load(a ? ATLAS_FILES[a[0]] : name);
+    const img = entry.img;
+
+    return (refs[name] = {
+      draw(x, y, opts) {
+        if (a) {
+          img.startx = a[1];
+          img.starty = a[2];
+          img.endx = a[1] + a[3];
+          img.endy = a[2] + a[4];
+        }
+
+        img.draw(x, y, opts);
+      },
+    });
   }
 
   function rect(x, y, w, h, color) {
@@ -159,49 +221,39 @@ export function startGame() {
     );
   }
 
-  for (const name of [
-    'field',
-    'ball',
-    'goal',
-    'footL',
-    'footR',
-    ...Array.from(
-      {
-        length: 10,
-      },
-      (_, i) => 'head' + (i + 1),
-    ),
-  ]) {
-    tex(name);
-  }
-
   const pads = [Gamepad.player(0), Gamepad.player(1)];
   const sounds = {};
 
   let music = null;
   let musicLayer = null;
 
-  try {
-    for (const name of [
-      'kick',
-      'jump',
-      'pop',
-      'coin',
-      'whistle',
-      'cheer',
-      'explosion',
-      'die',
-      'intro',
-    ]) {
+  function loadSfx(name) {
+    try {
       sounds[name] = new Sound.Sfx('assets/audio/' + name + '.adp');
+      return true;
+    } catch (e) {
+      return false;
     }
+  }
 
+  for (const name of ['kick', 'jump', 'pop', 'coin', 'whistle', 'cheer', 'explosion', 'die', 'intro']) {
+    loadSfx(name);
+  }
+
+  try {
     music = new Sound.Stream('assets/audio/music.wav');
     music.loop = true;
     Sound.setVolume(70);
+  } catch (e) {
+    music = null;
+  }
+
+  try {
     musicLayer = new Sound.Sfx('assets/audio/music_layer.adp');
     musicLayer.volume = 70;
-  } catch (e) {}
+  } catch (e) {
+    musicLayer = null;
+  }
 
   let musicStarted = false;
 
@@ -222,7 +274,17 @@ export function startGame() {
   }
 
   function sound(name) {
-    if (data.sfx && sounds[name]) {
+    if (!data.sfx) {
+      return;
+    }
+
+    if (!sounds[name] && !loadSfx(name)) {
+      return;
+    }
+
+    if (sounds[name].play() < 0) {
+      // Every voice busy: free the oldest of this sound and try again.
+      sounds[name].stop();
       sounds[name].play();
     }
   }
@@ -255,8 +317,17 @@ export function startGame() {
   }
 
   let screen = 'splash';
-  let splashTick = 0;
   let splashLive = true;
+  let settled = 0;
+  let splashSound = false;
+  let intro = null;
+
+  try {
+    intro = new Video('assets/video/intro.m2v');
+    intro.play();
+  } catch (e) {
+    intro = null;
+  }
   let cursor = 0;
   let level = 1;
   let multi = false;
@@ -340,6 +411,12 @@ export function startGame() {
         sound(kind === 'spawn' ? 'pop' : kind);
       }
     });
+
+    for (let i = 1; i <= 10; i++) {
+      if (i !== level) {
+        unload('walls' + i);
+      }
+    }
 
     tex('walls' + level);
     go('game');
@@ -455,16 +532,16 @@ export function startGame() {
     }
 
     if (screen === 'splash') {
-      if (splashTick === 45) {
+      if (intro && !splashSound && intro.currentFrame >= 45) {
+        splashSound = true;
         sound('intro');
       }
 
-      if (confirm() || ++splashTick >= ART.mbIntro.frames) {
+      if ((confirm() || !intro || intro.ended)) {
         if (sounds.intro) {
           sounds.intro.stop();
         }
 
-        startMusic();
         go('instructions');
       }
     } else if (screen === 'menu') {
@@ -664,6 +741,7 @@ export function startGame() {
   }
 
   function draw() {
+
     const targetScreen = screen;
     const targetCursor = cursor;
 
@@ -673,21 +751,9 @@ export function startGame() {
     }
 
     if (screen === 'splash') {
-      const n = Math.min(splashTick + 1, ART.mbIntro.frames);
-      const a = ART.mbIntro;
-
-      picture('splash');
-      picture('mbIntro' + n, 390 - a.ox, 291.95 - a.oy, a.w / 0.8, a.h / 0.8);
-
-      if (n < a.frames) {
-        tex('mbIntro' + (n + 1));
-      }
-
-      for (const k of [n - 1, n - 2]) {
-        if (textures['mbIntro' + k]) {
-          textures['mbIntro' + k].free();
-          delete textures['mbIntro' + k];
-        }
+      if (intro) {
+        intro.update();
+        intro.draw(0, 0, mode.width, mode.height);
       }
     } else if (screen === 'menu') {
       picture('menu');
@@ -1029,13 +1095,21 @@ export function startGame() {
     screen = targetScreen;
     cursor = targetCursor;
 
-    if (splashLive && screen !== 'splash' && transitionTicks === 0) {
-      splashLive = false;
+    if (screen !== 'splash' && transitionTicks === 0) {
+      // The music stream and the video decoder are started/released a moment after the new screen is up, so their
+      // one-off cost lands on a still screen instead of the transition.
+      settled++;
 
-      for (const key of Object.keys(textures)) {
-        if (key.startsWith('mbIntro') || key === 'splash') {
-          textures[key].free();
-          delete textures[key];
+      if (settled === 15) {
+        startMusic();
+      }
+
+      if (splashLive && settled === 45) {
+        splashLive = false;
+
+        if (intro) {
+          intro.free();
+          intro = null;
         }
       }
     }
@@ -1050,6 +1124,8 @@ export function startGame() {
       fixedStep: 1 / 30,
       maxSteps: 3,
       maxDelta: 0.1,
+      // The simulation runs at 30 Hz without interpolation, so drawing at 60 Hz only repeated identical frames.
+      vsyncInterval: 2,
     },
   );
 }

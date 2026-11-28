@@ -54,13 +54,8 @@ export function createStore() {
           );
         }
 
-        if (typeof d.music === 'boolean') {
-          data.music = d.music;
-        }
-
-        if (typeof d.sfx === 'boolean') {
-          data.sfx = d.sfx;
-        }
+        // music and sfx are deliberately not restored: a muted state saved by an accidental R2/L2 press would make the
+        // game silent on every later boot with no hint why.
       }
     }
   } catch (e) {}
