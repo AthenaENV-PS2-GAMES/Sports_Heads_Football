@@ -59,3 +59,9 @@ Divergências conhecidas mantidas: som `pop` ao navegar por menus com o direcion
 | --- | --- | --- | --- |
 | Texto do briefing de 2 jogadores | O divisor central cortava "X / START: KICK OFF" | A linha foi para baixo do fim do divisor | `docs/screenshots/intro-two-player.png` |
 | Seleção ao confirmar em menus | `go()` zerava o cursor e a tela de saída era desenhada com o primeiro item em destaque durante a transição | A tela de saída mantém a própria seleção até terminar o fade | `docs/screenshots/menu-transition.png` (cena `menu-transition`) |
+
+## Bola presa sobre o gol
+
+| Item | Original | Port antes | Status |
+|---|---|---|---|
+| `top1Hit`/`top2Hit` (`MainTimeline.as:975-982`) | Caixas invisíveis (`GoalHit_118` 70×100 escalado para 80×10) em x 0–80 e 720–800, y = 330 (290 gol grande, 370 gol pequeno); a bola sobreposta recebe `AddToLinearVelocity(±2, 0)` por quadro, para dentro do campo | Ausente: a bola podia ficar equilibrada sobre o travessão | **Corrigido** (`game/physics.js update`, antes dos 3 passos da física; y acompanha `goalHeights - 15`). Não verificado em jogo: só `node tests/run.mjs` (regras) foi executado |

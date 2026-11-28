@@ -519,6 +519,29 @@ export class MatchPhysics {
       }
     }
 
+    // Original: top1Hit/top2Hit (GoalHit_118, 80 x 10 px, y = altura do gol - 15)
+    // empurram a bola 2 px/s para dentro do campo e evitam que ela fique presa sobre o gol.
+    {
+      const bp = this.pos(this.ball);
+      const br = 5 + 5 * this.ballSize;
+      const overlaps = (x0, x1, top) =>
+        bp.x + br > x0 && bp.x - br < x1 && bp.y + br > top && bp.y - br < top + 10;
+
+      let push = 0;
+
+      if (overlaps(0, 80, this.goalHeights[0] - 15)) {
+        push = 2;
+      } else if (overlaps(720, 800, this.goalHeights[1] - 15)) {
+        push = -2;
+      }
+
+      if (push) {
+        const v = this.ball.getLinearVelocity();
+
+        this.ball.setLinearVelocity(v.x + push / S, v.y);
+      }
+    }
+
     for (let i = 0; i < 3; i++) {
       this.world.step(1 / 96, 4);
 
